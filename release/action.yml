@@ -18,6 +18,9 @@ inputs:
   install-only:
     description: Only install GoReleaser
     default: 'false'
+  goreleaser-version:
+    description: GoReleaser version
+    default: '~> v2'
   args:
     description: GoReleaser arguments
     default: release --clean
@@ -135,7 +138,7 @@ runs:
       uses: goreleaser/goreleaser-action@v7
       with:
         distribution: goreleaser
-        version: '~> v2'
+        version: ${{ inputs.goreleaser-version }}
         install-only: true
     - name: Run GoReleaser
       if: inputs.prepare-only == 'false' && inputs.install-only == 'false'
