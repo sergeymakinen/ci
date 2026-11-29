@@ -2,16 +2,19 @@ name: Prepare Node
 description: Prepare a Node environment
 inputs:
   tag:
-    description: The tag to checkout
-  ssh-key:
-    description: SSH key for private Node modules
+    description: Tag to check out
+  checkout:
+    description: Check out code
+    default: 'true'
+  git-token:
+    description: GitHub token for private Node modules
   restore-cache-only:
     description: Only restore cache
     default: 'false'
   node-directory:
-    description: Node package directory to cache
+    description: Node package directory or directories to cache, one per line
   working-directory:
-    description: Working directory containing a Node package
+    description: Node package directory, when `node-directory` is empty
     default: .
 runs:
   using: composite
@@ -19,7 +22,8 @@ runs:
     - name: 'Workaround: mark every directory as safe for Git'
       shell: sh
       run: git config --global --add safe.directory '*'
-    - name: Checkout code
+    - name: Check out code
+      if: inputs.checkout == 'true'
       uses: actions/checkout@v7
       with:
         ref: '${{ inputs.tag }}'
@@ -38,47 +42,107 @@ runs:
           echo "::error::No Node version file found"
           exit 1
         fi
-    - name: Set Node cache dependency path
-      id: node-cache-dependency
+    - name: Check for package manager
+      id: package-manager
       shell: bash
+      env:
+        DIRECTORIES: ${{ inputs.node-directory || inputs.working-directory }}
       run: |
+        name=''
+        directory=''
+        dependency_files=()
+        while IFS= read -r dir; do
+          manager=''
+          if [[ -f "$dir/package.json" ]]; then
+            manager=$(jq -r '.packageManager // ""' "$dir/package.json")
+          fi
+          if [[ "$manager" == pnpm@* ]]; then
+            dir_name=pnpm
+            lockfile=pnpm-lock.yaml
+          elif [[ -f "$dir/pnpm-workspace.yaml" || -f "$dir/pnpm-lock.yaml" ]]; then
+            echo "::error::Found pnpm files in $dir but no pnpm packageManager in package.json"
+            exit 1
+          else
+            dir_name=npm
+            lockfile=package-lock.json
+          fi
+          if [[ -n "$name" && "$dir_name" != "$name" ]]; then
+            echo "::error::$dir uses $dir_name, but other directories use $name"
+            exit 1
+          fi
+        
+          name="$dir_name"
+          if [[ -f "$dir/$lockfile" ]]; then
+            dependency_files+=("$dir/$lockfile")
+          elif [[ -f "$dir/package.json" ]]; then
+            dependency_files+=("$dir/package.json")
+            if [[ -f "$dir/pnpm-workspace.yaml" ]]; then
+              dependency_files+=("$dir/pnpm-workspace.yaml")
+            fi
+          fi
+          if [[ -z "$directory" && -f "$dir/package.json" ]]; then
+            directory="$dir"
+          fi
+          echo "Use $dir_name in $dir"
+        done < <(sed '/^[[:space:]]*$/d' <<<"$DIRECTORIES")
+        if [[ -z "$name" ]]; then
+          echo "::error::No Node directories"
+          exit 1
+        fi
+        
         {
+          echo "name=$name"
+          echo "directory=${directory:-.}"
           echo 'cache-dependency-path<<EOF'
-          echo '${{ inputs.node-directory && inputs.node-directory || inputs.working-directory }}' | sed '/^[[:space:]]*$/d' | sed -e 's/$/\/package-lock.json/'
+          printf '%s\n' "${dependency_files[@]}"
           echo EOF
         } >>$GITHUB_OUTPUT
+    - name: Install pnpm
+      if: steps.package-manager.outputs.name == 'pnpm'
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        package_json_file: ${{ steps.package-manager.outputs.directory }}/package.json
     - name: Install Node
       uses: actions/setup-node@v7
       with:
         node-version-file: ${{ steps.node-version.outputs.node-version-file }}
-        cache: ${{ inputs.restore-cache-only == 'false' && 'npm' || '' }}
-        package-manager-cache: ${{ inputs.restore-cache-only == 'false' }}
-        cache-dependency-path: '${{ steps.node-cache-dependency.outputs.cache-dependency-path }}'
+        # Cached below.
+        package-manager-cache: false
     - name: Set Node cache variables
       id: node-cache
-      if: inputs.restore-cache-only == 'true'
       shell: sh
+      working-directory: ${{ steps.package-manager.outputs.directory }}
       run: |
-        echo "cache-path=$(npm config get cache)" >>$GITHUB_OUTPUT
+        echo "cache-path=$(${{ steps.package-manager.outputs.name == 'pnpm' && 'pnpm store path' || 'npm config get cache' }})" >>$GITHUB_OUTPUT
         echo "arch=$(echo '${{ runner.arch }}' | tr '[:upper:]' '[:lower:]')" >>$GITHUB_OUTPUT
     - name: Set Node cache checksum
       id: node-cache-checksum
-      if: inputs.restore-cache-only == 'true'
       uses: actions/github-script@v9
-      env:
-        CACHE_DEPENDENCY_PATH: '${{ steps.node-cache-dependency.outputs.cache-dependency-path }}'
       with:
         result-encoding: string
-        script: return await glob.hashFiles(process.env.CACHE_DEPENDENCY_PATH);
+        script: return await glob.hashFiles(${{ toJSON(steps.package-manager.outputs.cache-dependency-path) }});
+    - name: Cache Node packages
+      if: inputs.restore-cache-only == 'false'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.node-cache.outputs.cache-path }}
+        key: node-cache-${{ runner.os }}-${{ steps.node-cache.outputs.arch }}-${{ steps.package-manager.outputs.name }}-${{ steps.node-cache-checksum.outputs.result }}
+        restore-keys: node-cache-${{ runner.os }}-${{ steps.node-cache.outputs.arch }}-${{ steps.package-manager.outputs.name }}-
     - name: Restore Node cache
       if: inputs.restore-cache-only == 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.node-cache.outputs.cache-path }}
-        key: node-cache-${{ runner.os }}-${{ steps.node-cache.outputs.arch }}-npm-${{ steps.node-cache-checksum.outputs.result }}
-        restore-keys: node-cache-${{ runner.os }}-${{ steps.node-cache.outputs.arch }}-npm-
-    - name: Install ssh-agent
-      if: inputs.ssh-key != ''
-      uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
-      with:
-        ssh-private-key: ${{ inputs.ssh-key }}
+        key: node-cache-${{ runner.os }}-${{ steps.node-cache.outputs.arch }}-${{ steps.package-manager.outputs.name }}-${{ steps.node-cache-checksum.outputs.result }}
+        restore-keys: node-cache-${{ runner.os }}-${{ steps.node-cache.outputs.arch }}-${{ steps.package-manager.outputs.name }}-
+    - name: Configure git for private modules
+      if: inputs.git-token != ''
+      shell: sh
+      env:
+        GIT_TOKEN: ${{ inputs.git-token }}
+        OWNER: ${{ github.repository_owner }}
+      # For npm and pnpm. `--add` keeps `prepare-go` value.
+      run: |
+        for prefix in https://github.com/ ssh://git@github.com/ git@github.com:; do
+          git config --global --add "url.https://$OWNER:$GIT_TOKEN@github.com/.insteadOf" "$prefix"
+        done

@@ -2,6 +2,7 @@ on:
   workflow_call:
     inputs:
       node-directory:
+        description: Node package directory or directories, one per line
         type: string
     outputs:
       next-tag:
