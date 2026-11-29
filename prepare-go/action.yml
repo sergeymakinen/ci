@@ -26,6 +26,8 @@ runs:
       with:
         ref: '${{ inputs.tag }}'
         fetch-depth: 0
+        # Otherwise its `extraheader` would override `git-token`.
+        persist-credentials: false
     - name: Install Go
       id: setup-go
       uses: actions/setup-go@v7
