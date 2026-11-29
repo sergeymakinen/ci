@@ -18,7 +18,7 @@ jobs:
     outputs:
       commit: ${{ steps.updates.outputs.commit }}
     steps:
-      - name: Checkout code
+      - name: Check out code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -44,7 +44,6 @@ jobs:
           else
             echo "Dockerfile is outdated"
             sed -i -E "s/^FROM debian:oldstable@[^ ]+/FROM debian:oldstable@$latest_tag/" Dockerfile
-            # Dated tag sharing the digest, e.g. `oldstable-20261104`.
             latest_version=$(curl -f -sS "https://hub.docker.com/v2/namespaces/library/repositories/debian/tags?name=oldstable-&ordering=last_updated&page_size=100" | jq -r --arg digest "$latest_tag" 'first(.results[] | select(.digest == $digest and (.name | test("^oldstable-[0-9]+$"))) | .name) // empty')
             git commit -am "chore: update base image to debian:${latest_version:-oldstable@$latest_tag}"
             git push
@@ -63,13 +62,11 @@ jobs:
       fail-fast: false
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Check out code
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.check_for_updates.outputs.commit }}
           fetch-depth: 0
-      - name: Install QEMU
-        uses: docker/setup-qemu-action@v4
       - name: Install Docker Buildx
         uses: docker/setup-buildx-action@v4
       - name: Login to GitHub Packages

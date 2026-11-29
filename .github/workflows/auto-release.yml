@@ -17,21 +17,36 @@ jobs:
     outputs:
       next-tag: ${{ steps.git.outputs.next-tag }}
     steps:
-      - name: Checkout code
+      - name: Check out code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Check for new significant Renovate commits
         id: git
         run: |
-          tag=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          # `git describe` prefers annotated tags.
+          tag=$(git -c versionsort.suffix=- for-each-ref --count=1 --merged HEAD --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*')
+          tag="${tag:-v0.0.0}"
           echo "Latest tag: $tag"
           commits=$(git log ${tag}..HEAD --author="renovate\[bot\]" --oneline -- . ':!.github' 2>/dev/null || echo "")
           if [ -n "$commits" ]; then
-            if [[ "$tag" == *-* ]]; then
-              next_version=$(npx -y semver "$tag" -i prerelease)
+            others=$(git log "$tag..HEAD" --no-merges --format='%an%x09%h %s' -- . ':!.github' | awk -F '\t' '$1 != "renovate[bot]" { print $2 }')
+            if [[ -n "$others" ]]; then
+              echo "::error::Found non-Renovate commits since $tag"
+              echo "$others"
+              exit 1
+            fi
+          
+            version="${tag#v}"
+            if [[ "$version" =~ ^([0-9]+\.[0-9]+\.)([0-9]+)$ ]]; then
+              next_version="${BASH_REMATCH[1]}$((BASH_REMATCH[2] + 1))"
+            elif [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+-(.+\.)?)([0-9]+)$ ]]; then
+              next_version="${BASH_REMATCH[1]}$((BASH_REMATCH[3] + 1))"
+            elif [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z-]+$ ]]; then
+              next_version="$version.0"
             else
-              next_version=$(npx -y semver "$tag" -i patch)
+              echo "::error::Can't bump $tag"
+              exit 1
             fi
             echo "next-version=$next_version" >>$GITHUB_OUTPUT
             next_tag="v${next_version}"
