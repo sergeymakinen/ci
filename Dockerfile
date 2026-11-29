@@ -1,4 +1,4 @@
-FROM debian:oldstable@sha256:57c8b5935490685427542d1514db49eb29bfa8a8063f1bbc7c644bde8f3ae990 AS debian
+FROM debian:oldstable@sha256:87307a614ded0fb838f35a1aac2297fd6b14dbb43ccc9e18d1a541dc137a9e5e AS debian
 LABEL maintainer="Sergey Makinen <sergey@makinen.ru>"
 
 RUN apt-get update && \
