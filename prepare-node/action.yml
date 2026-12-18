@@ -99,17 +99,17 @@ runs:
           printf '%s\n' "${dependency_files[@]}"
           echo EOF
         } >>$GITHUB_OUTPUT
-    - name: Install pnpm
-      if: steps.package-manager.outputs.name == 'pnpm'
-      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      with:
-        package_json_file: ${{ steps.package-manager.outputs.directory }}/package.json
     - name: Install Node
       uses: actions/setup-node@v7
       with:
         node-version-file: ${{ steps.node-version.outputs.node-version-file }}
         # Cached below.
         package-manager-cache: false
+    - name: Install pnpm
+      if: steps.package-manager.outputs.name == 'pnpm'
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        package_json_file: ${{ steps.package-manager.outputs.directory }}/package.json
     - name: Set Node cache variables
       id: node-cache
       shell: sh
