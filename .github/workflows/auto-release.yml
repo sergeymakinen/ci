@@ -1,6 +1,29 @@
 on:
   workflow_call:
     inputs:
+      dry-run:
+        description: Only find next version
+        type: boolean
+        default: false
+      bump:
+        description: Version bump, or `dependencies` to only release Renovate updates
+        type: string
+        default: dependencies
+      version:
+        description: Exact version to release instead of `bump`
+        type: string
+      tag-prefix:
+        description: Tag prefix before version
+        type: string
+        default: v
+      commit-path:
+        description: Only count commits in this path
+        type: string
+        default: .
+      allow-non-dependency-commits:
+        description: Release dependency updates even if there are non-Renovate commits
+        type: boolean
+        default: false
       node-directory:
         description: Node package directory or directories, one per line
         type: string
@@ -21,43 +44,95 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Check for new significant Renovate commits
+      - name: Check for default branch
+        shell: bash
+        run: |
+          default_branch=$(git ls-remote --symref origin HEAD | awk '$1 == "ref:" { sub("refs/heads/", "", $2); print $2 }')
+          if [[ "${{ github.ref }}" != "refs/heads/$default_branch" ]]; then
+            echo "::error::Releases are only allowed from $default_branch"
+            exit 1
+          fi
+      - name: Find next version
         id: git
+        shell: bash
         run: |
           # `git describe` prefers annotated tags.
-          tag=$(git -c versionsort.suffix=- for-each-ref --count=1 --merged HEAD --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*')
-          tag="${tag:-v0.0.0}"
+          tag=$(git -c versionsort.suffix=- for-each-ref --count=1 --merged HEAD --sort=-v:refname --format='%(refname:strip=2)' "refs/tags/${{ inputs.tag-prefix }}*")
+          range="${tag:+$tag..}HEAD"
+          tag="${tag:-${{ inputs.tag-prefix }}0.0.0}"
+          version="${tag#"${{ inputs.tag-prefix }}"}"
           echo "Latest tag: $tag"
-          commits=$(git log ${tag}..HEAD --author="renovate\[bot\]" --oneline -- . ':!.github' 2>/dev/null || echo "")
-          if [ -n "$commits" ]; then
-            others=$(git log "$tag..HEAD" --no-merges --format='%an%x09%h %s' -- . ':!.github' | awk -F '\t' '$1 != "renovate[bot]" { print $2 }')
-            if [[ -n "$others" ]]; then
-              echo "::error::Found non-Renovate commits since $tag"
+
+          bump="${{ inputs.bump || 'dependencies' }}"
+          if [[ -z '${{ inputs.version }}' && "$bump" == dependencies ]]; then
+            commits=''
+            if [[ "$range" != HEAD ]]; then
+              commits=$(git log "$range" --author='renovate\[bot\]' --oneline -- "${{ inputs.commit-path }}" ':!.github')
+            fi
+            if [[ -z "$commits" ]]; then
+              echo "No new significant Renovate commits"
+              exit 0
+            fi
+
+            others=$(git log "$range" --no-merges --format='%an%x09%h %s' -- "${{ inputs.commit-path }}" ':!.github' | awk -F '\t' '$1 != "renovate[bot]" { print $2 }')
+            if [[ -n "$others" && "${{ inputs.allow-non-dependency-commits }}" != true ]]; then
               echo "$others"
+              echo "::error::Found non-Renovate commits since $tag"
               exit 1
             fi
-          
-            version="${tag#v}"
-            if [[ "$version" =~ ^([0-9]+\.[0-9]+\.)([0-9]+)$ ]]; then
-              next_version="${BASH_REMATCH[1]}$((BASH_REMATCH[2] + 1))"
-            elif [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+-(.+\.)?)([0-9]+)$ ]]; then
-              next_version="${BASH_REMATCH[1]}$((BASH_REMATCH[3] + 1))"
-            elif [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z-]+$ ]]; then
-              next_version="$version.0"
-            else
+
+            bump='patch'
+            if [[ "$version" == *-* ]]; then
+              bump=prerelease
+            fi
+          fi
+
+          if [[ -n '${{ inputs.version }}' ]]; then
+            if [[ ! '${{ inputs.version }}' =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z]+(\.[0-9]+)*)?$ ]] || ! next_version=$(npx -y semver@7 '${{ inputs.version }}'); then
+              echo '::error::Invalid version: ${{ inputs.version }}'
+              exit 1
+            fi
+          else
+            if [[ ! "$bump" =~ ^((pre)?(patch|minor|major)|prerelease)$ ]]; then
+              echo "::error::Unknown bump type: $bump"
+              exit 1
+            fi
+
+            args=(-i "$bump")
+            # `prerelease` keeps existing identifier, like `rc`.
+            if [[ "$bump" != prerelease || "$version" != *-* ]]; then
+              args+=(--preid beta)
+            fi
+            if ! next_version=$(npx -y semver@7 "${args[@]}" "$version"); then
               echo "::error::Can't bump $tag"
               exit 1
             fi
-            echo "next-version=$next_version" >>$GITHUB_OUTPUT
-            next_tag="v${next_version}"
-            echo "Next tag: $next_tag"
-            echo "next-tag=$next_tag" >>$GITHUB_OUTPUT
-          else
-            echo "No new significant Renovate commits"
           fi
+
+          newest=$(npx -y semver@7 "$version" "$next_version" | tail -n 1)
+          if [[ "$next_version" == "$version" || "$newest" != "$next_version" ]]; then
+            echo "::error::$next_version isn't newer than $version"
+            exit 1
+          fi
+
+          # Prerelease can be tagged as release without new commits.
+          if [[ "$version" != "$next_version"-* && -z "$(git log "$range" --oneline -- "${{ inputs.commit-path }}")" ]]; then
+            echo "::error::No commits since $tag"
+            exit 1
+          fi
+
+          next_tag="${{ inputs.tag-prefix }}$next_version"
+          scope=$(sed -E 's#[/@-]v?$##; s#.*/##' <<<"${{ inputs.tag-prefix }}")
+          if [[ "$scope" == v ]]; then
+            scope=''
+          fi
+          echo "Next tag: $next_tag"
+          echo "next-version=$next_version" >>$GITHUB_OUTPUT
+          echo "next-tag=$next_tag" >>$GITHUB_OUTPUT
+          echo "message=chore${scope:+($scope)}: prepare $next_version" >>$GITHUB_OUTPUT
       - name: Check for Node version file
         id: node-version
-        if: steps.git.outputs.next-tag != '' && inputs.node-directory != ''
+        if: steps.git.outputs.next-tag != '' && inputs.node-directory != '' && !inputs.dry-run
         run: |
           if [ -f .nvmrc ]; then
             echo "node-version-file=.nvmrc" >>$GITHUB_OUTPUT
@@ -74,8 +149,9 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version-file: ${{ steps.node-version.outputs.node-version-file }}
+          package-manager-cache: false
       - name: Set up GitHub Actions user
-        if: steps.git.outputs.next-tag != ''
+        if: steps.git.outputs.next-tag != '' && !inputs.dry-run
         run: |
           git config --global user.name github-actions[bot]
           git config --global user.email 41898282+github-actions[bot]@users.noreply.github.com
@@ -86,10 +162,10 @@ jobs:
           while IFS= read -r dir; do
             ( cd "$dir" && npm version "${{ steps.git.outputs.next-version }}" --no-git-tag-version --ignore-scripts )
             echo "Set Node version in $dir"
-          done <<< $(echo '${{ inputs.node-directory }}' | sed '/^[[:space:]]*$/d')
-          git commit -am "chore: prepare ${{ steps.git.outputs.next-version }}"
+          done < <(sed '/^[[:space:]]*$/d' <<<'${{ inputs.node-directory }}')
+          git commit -am "${{ steps.git.outputs.message }}"
       - name: Tag new version and push
-        if: steps.git.outputs.next-tag != ''
+        if: steps.git.outputs.next-tag != '' && !inputs.dry-run
         run: |
-          git tag -a "${{ steps.git.outputs.next-tag }}" -m "chore: prepare ${{ steps.git.outputs.next-version }}"
-          git push --follow-tags
+          git tag -a "${{ steps.git.outputs.next-tag }}" -m "${{ steps.git.outputs.message }}"
+          git push --atomic --follow-tags
