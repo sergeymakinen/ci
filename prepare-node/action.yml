@@ -28,7 +28,7 @@ runs:
       with:
         ref: '${{ inputs.tag }}'
         fetch-depth: 0
-        # Otherwise its `extraheader` would override `git-token`.
+        # Persisted `extraheader` would override `git-token`.
         persist-credentials: false
     - name: Check for Node version
       id: node-version
@@ -47,8 +47,6 @@ runs:
     - name: Check for package manager
       id: package-manager
       shell: bash
-      env:
-        DIRECTORIES: ${{ inputs.node-directory || inputs.working-directory }}
       run: |
         name=''
         directory=''
@@ -86,7 +84,7 @@ runs:
             directory="$dir"
           fi
           echo "Use $dir_name in $dir"
-        done < <(sed '/^[[:space:]]*$/d' <<<"$DIRECTORIES")
+        done < <(sed '/^[[:space:]]*$/d' <<<'${{ inputs.node-directory || inputs.working-directory }}')
         if [[ -z "$name" ]]; then
           echo "::error::No Node directories"
           exit 1
@@ -103,7 +101,7 @@ runs:
       uses: actions/setup-node@v7
       with:
         node-version-file: ${{ steps.node-version.outputs.node-version-file }}
-        # Cached below.
+        # Steps below cache packages.
         package-manager-cache: false
     - name: Install pnpm
       if: steps.package-manager.outputs.name == 'pnpm'
@@ -143,7 +141,7 @@ runs:
       env:
         GIT_TOKEN: ${{ inputs.git-token }}
         OWNER: ${{ github.repository_owner }}
-      # For npm and pnpm. `--add` keeps `prepare-go` value.
+      # `--add` keeps value set by `prepare-go`.
       run: |
         for prefix in https://github.com/ ssh://git@github.com/ git@github.com:; do
           git config --global --add "url.https://$OWNER:$GIT_TOKEN@github.com/.insteadOf" "$prefix"
